@@ -124,6 +124,10 @@ No engine source, only serving flags? This skill does not apply. No correctness 
 - Don't let an override fail quietly: a layer-split variable whose total was off by one was ignored without a word.
 - Don't assume matrix-core tiles win for every product: with many experts and few rows each, a tile can be slower than
   the token-style kernel. Measure each matrix separately.
+- Don't let an A/B harness leak settings between runs: a PowerShell script that set variables in the caller's scope
+  ran the "default" config with the previous config's switch still set, and showed no difference.
+- Don't size a multi-GPU split for the context you tested: the KV cache grows with it and the split that fit at 8K
+  spilled at 64K.
 
 ## Verify before you say you are done
 

@@ -126,3 +126,23 @@ What did not help on this pair:
 - **Kernels enabled by architecture name.** The MLA decode kernel was on for gfx1151 only; on gfx1100 the model refused
   its shape unless an environment variable forced it. Log which kernel each layer takes, and check every architecture
   the build ships for.
+
+## Profile before you rewrite: a matrix-core kernel that did not pay
+
+Ling's decode lost ~10% from a 512-token to a 16K-token context. The MLA attention looked slow (~16 GB/s at 16K), so
+it was rewritten for the matrix cores: all heads in one block (the latent cache read once instead of twice), scores and
+P.V as WMMA. Same ids, +1.5% only. More splits for the old kernel gave about the same. The per-part profile had shown
+the growth, but not that the attention kernel itself was the cause; the rest of the MLA path grows with context too.
+Lesson: before a rewrite, time the candidate kernel alone at both contexts and compare with the growth you want to
+remove. Keep such a rewrite behind an opt-in switch until it pays.
+
+Smaller wins on the same model, all gated: a warp-per-8-columns KDA recurrence (prompt +0.4%), a BF16 router copy for
+decode (+1.8%, pattern o), and a capacity split (pattern n: a smaller quant got 15 instead of 11 layers on the eGPU,
++3-6% decode).
+
+## A third-party quant of the same model
+
+A fine-tune of Inkling 2 Mini quantized by another publisher ran 9% slower than the file the engine was tuned on,
+at the same size. The type histogram (pattern m) showed IQ4_XS experts without a compiled token kernel. Adding the
+type gave +4.7%; the remaining gap came from a larger output matrix (Q8_0 instead of Q6_K). Quality was compared with
+the same scripted tasks and perplexity, not by reading samples.

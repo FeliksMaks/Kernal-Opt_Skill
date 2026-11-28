@@ -106,6 +106,37 @@ Run the side work on the main stream when it is small (the overlap was worth les
 operations, and check the ids: exact. Check every path that builds a graph - single-token and speculative verify
 windows each had their own copy.
 
+## m. Check the weight-type histogram of every new file
+
+Recognise: a new GGUF of a model the engine already runs (another quantizer, a fine-tune) is slower than the file you
+tuned on, though it is no larger and fits. Sum the bytes per tensor kind and weight type for both files: quantizers
+choose different types for the same tensors (here one used NVFP4 experts, the other IQ4_XS / IQ4_NL). A type that has
+no compiled token kernel falls back to the run-time type path.
+Add the type to the compiled set (pattern j), reusing the sub-block dot the engine already has, gate it on the new file
+and re-measure the old file to show it did not move. Here: 99 -> 104 tok/s, the gate unchanged.
+
+## n. Split layers by capacity, with a reserve that grows with context
+
+Recognise: a model "fits" on two GPUs, yet one placement is much slower than the next (here 15 layers on the eGPU
+48 tok/s, 16 layers 33 tok/s) or the engine moves experts to system RAM or disk at long contexts. On Windows the
+driver pages an over-full card to system memory without an error. A split by free-VRAM ratio ignores layer size, so a
+smaller quant gets no more layers on the fast card.
+Give each smaller GPU floor((free - reserve) / layer bytes) layers and the largest GPU the rest; take layer bytes
+from the file. The reserve holds the KV cache and prompt buffers, so size it from the context, not as a constant: a
+4.4 GiB reserve that was right at 8K spilled 1 GB to disk at 64K.
+
+## o. Read a large F32 tensor in BF16 on the token path
+
+Recognise: an F32 tensor read every token (a MoE router: 5 MB a layer, ~200 MB a token) next to quantized weights.
+Keep the F32 copy for the prompt path and give the token path a BF16 copy (round to nearest even). Not exact: gate it,
+and make the gate see the change (pattern p). Here: +1.8% decode, the gate at parity.
+
+## p. Make the gate exercise the path you changed
+
+A teacher-forced gate that scores the prompt path cannot see a change made only on the token path; it passes
+trivially. Either score the token path (forced decode), or add a mode that applies the same change to the prompt path
+for the gate run only.
+
 ## When a smaller format does not help
 
 Compute bytes per token / bandwidth first. If the token time is several times that, decode is bound by per-step cost
