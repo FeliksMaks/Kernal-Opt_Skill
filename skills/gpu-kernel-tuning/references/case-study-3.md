@@ -26,6 +26,27 @@ Then drafting: cut at the first draft below 0.8 confidence; the drafter's attent
 long context); its small context writes on a BF16 GEMV. Result (DFlash2, 7900 XT, 3 rounds): code +14..16%, prose
 +20..24%, edits about break-even, drafted output identical to plain greedy everywhere.
 
+## A second file of the same model: unsloth's UD (NVFP4 experts)
+
+The same window work helped it much less. Its experts are ~4.6 MB each against ~3 MB in GSQ-RCO, so a window of ~4
+tokens reads about 50% more expert bytes; the window's NVFP4 experts on the token path's own arithmetic (packed limb
+inputs made once a layer, each sub-block's codes converted once for its tokens) took them only 14.1 -> 12.8 ms, ~68%
+of the memory floor, and the window stayed ~27-31 ms. Its dense layers mix formats (some Q6_K / Q5_K parts that the
+exact multi-row Q8 path does not cover) and its head is Q6_K, so drafted output still departed from plain on one of
+three prompts until each of those had an exact path. Drafting on it: about break-even on the 7900 XT, +5% on code and
+-10% on prose on the 8060S. Lesson: the same model in a file with larger experts can make drafting pay much less;
+measure per file, and say which file a drafting speed-up was measured with.
+
+## Both GPUs (DFlash2, GSQ-RCO, 3 rounds, drafted == plain everywhere)
+
+| | RX 7900 XT plain -> drafted | Radeon 8060S plain -> drafted |
+|---|---|---|
+| code | ~100 -> 114-127 | ~43 -> 60-62 (+38..43%) |
+| prose | ~102 -> 123-127 | ~44 -> 56-57 (+26..31%) |
+| edits | ~96 -> 93-98 | ~42 -> 45-48 (+8..14%) |
+
+The iGPU gains more: its plain tokens are bandwidth-bound and slow (~20-26 ms), so a window costs relatively less.
+
 ## Dead ends
 
 - A grouped NVFP4 packed-dot kernel for UD's window: slower (33.6 vs 30.0 ms).
