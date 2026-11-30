@@ -137,6 +137,58 @@ A teacher-forced gate that scores the prompt path cannot see a change made only 
 trivially. Either score the token path (forced decode), or add a mode that applies the same change to the prompt path
 for the gate run only.
 
+## q. Time stages with GPU timestamps, not syncs or duplicates
+
+Recognise: a profile that syncs after every stage makes small kernels look slow (each sync costs ~5-15 us, times
+hundreds of stages), and "launch a group twice" understates memory-bound groups because the second copy reads from
+the cache (a 7900 XT has 80 MB of Infinity Cache: a layer's weights fit). Both led to wrong conclusions here (a "4 ms
+of launch gaps" that fusing did not remove).
+Do: record an event at each stage boundary on the stream, read all elapsed times once at the end of the step, graph
+off. The GPU's own time per stage, no syncs between stages. Ids unchanged, so leave it in behind a switch.
+
+## r. Compile-time variants of a hot kernel, not runtime flags
+
+Recognise: you added an optional path (int8 dots, a table in shared memory) to a templated hot kernel as a `bool`
+argument. Even when off, the extra branch and registers lowered occupancy: plain decode lost 7% here, and a later
+"+5%" from the new path was only a recovery of that loss.
+Do: make the option a template parameter (`MODE`), launch the variant chosen at run time; the default variant then
+compiles exactly as before. A/B the default against the previous build, not only on against off.
+
+## s. A verify window that costs ~2 tokens, not ~4 (speculative decoding on a MoE)
+
+Recognise: drafting is slower than plain decoding although drafts are accepted. Profile the verify window by stage
+(pattern q). If experts dominate, check whether the window's grouped expert kernel decodes each weight again for
+every token: grid quants (IQ2/IQ3/IQ1) are expensive to decode, so a 4-token window paid ~4x decode work.
+Do, in this order, each measured and exact:
+- Decode each weight sub-block once and dot it with every token of the group (int8: quantize the window's input rows
+  once per layer into a buffer, not in every block; `v_dot4` per token). Here the window's experts went 22 -> ~10 ms.
+- Dense projections: one pass over the weights for all T rows (T accumulators a lane, the token kernel's column
+  order: bit-identical).
+- Anything that differs from the token path breaks "drafted == plain". Find it by a switch that runs a stage row by
+  row through the token kernels (exact by construction); flip stages one at a time. Here attention was the culprit,
+  and running it row by row cost nothing measurable.
+- Make the fast window path match the token path's arithmetic: if the token path is F32 and the window int8, they
+  cannot agree; pick one arithmetic for both (here int8, gated, 0.6% slower plain, window 31 -> 21 ms).
+The ceiling estimate "a window of T tokens reads ~(1 - (1 - k/E)^T) x E/k more expert bytes" is NOT the limit when
+decode is latency-bound: another engine verified 3.6 tokens for 1.7x a token's time on the same card. Measure it.
+
+## t. Adaptive drafting
+
+- Cut the window at the first draft the drafter is unsure of (its own confidence; threshold 0.8 here): fewer rejected
+  tokens verified. Then let the controller choose plain tokens when even that does not pay.
+- The drafter's cost grows with context: its attention over a long sliding window must be split over keys (partial
+  softmax per slice, then a merge), not one block per (head, row) walking all keys (7 -> 3.8 ms here).
+- Small writes (the drafter's context for 2-5 accepted tokens): a BF16 GEMV, not hipBLAS - its launches cost more
+  than such products.
+Check every change with drafted == plain greedy on several prompt types (code, prose, edits); report per type.
+
+## u. Size-limited fast paths in code the prompt path shares
+
+A kernel launcher used by both the verify window (<= 8 tokens) and prompt chunks (2,048 tokens) got a fast path that
+quantized only 8 input rows: the prompt then read garbage and the first token was wrong ("differ at 0"). Guard such a
+path by the call's size, and allocate its buffers outside stream capture (no `cudaMalloc` while a graph is captured:
+use a fixed `__device__` array or allocate at load).
+
 ## When a smaller format does not help
 
 Compute bytes per token / bandwidth first. If the token time is several times that, decode is bound by per-step cost

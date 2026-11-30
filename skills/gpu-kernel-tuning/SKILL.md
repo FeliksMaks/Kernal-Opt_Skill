@@ -60,7 +60,9 @@ No engine source, only serving flags? This skill does not apply. No correctness 
      measure the floor (the smallest kernel with a sync) per GPU and subtract it: on an eGPU it was 0.1 ms, which makes
      every small kernel look slow. If the kernels' sum is well under the graph's time, the cost is between them.
    - *Why a matrix kernel is under its peak*: `scripts/tile_layers.hip` adds barriers, decode and loads one at a time.
-   - A profiler that synchronises after each kernel overstates small ones. Confirm with the A/B.
+   - A profiler that synchronises after each kernel overstates small ones, and a duplicated group reads its second
+     copy from cache. For a stage breakdown use GPU timestamps: an event at each stage boundary, read once a step,
+     graph off (patterns.md q). Confirm with the A/B.
 
 4. **Change one thing, behind an environment variable that turns it off.** Read the matching section of
    `references/patterns.md` before you write code.
@@ -77,6 +79,9 @@ No engine source, only serving flags? This skill does not apply. No correctness 
       general path.
    k. Dense weights in a mix of formats: requantize to the fast path's format at load, gated, with a switch.
    l. Graph time far above the sum of its kernels: look for event joins between streams; run small side work inline.
+   r. An optional path in a hot kernel: a compile-time variant, never a runtime flag (it slowed the default 7%).
+   s. Speculative decoding slower than plain: make the verify window cheap and exact (decode-once grouped experts,
+      multi-row exact GEMVs, the token path's attention per row), then t. adaptive drafting. Check drafted == plain.
 
 5. **Check the output before you believe the speed.**
    - Same ids as the old build at every length: go on.
@@ -129,6 +134,16 @@ No engine source, only serving flags? This skill does not apply. No correctness 
 - Don't size a multi-GPU split for the context you tested: the KV cache grows with it and the split that fit at 8K
   spilled at 64K.
 
+- Don't benchmark a fresh build before checking its build type: CMake defaulted to Debug (-O0) because the default
+  was set after `project()`; the engine ran 40x slower and looked like a kernel bug. Set it before `project()`.
+- Don't time while another job compiles or runs on the same PC: host-staged multi-GPU paths stalled, and an A/B under
+  another agent's load showed a false +5%. Re-measure on a quiet machine before keeping a gain.
+- Don't estimate a speculative-decoding ceiling from bytes alone on a latency-bound engine: "a 4-token window reads
+  2.2x the bytes, so at most +7%" was wrong; another engine verified 3.6 tokens for 1.7x a token's time on the same
+  card. Measure a competitor on your machine before declaring a limit.
+- Don't add a size-limited fast path to a launcher that the prompt path also calls, and don't allocate inside a
+  captured graph (patterns.md u).
+
 ## Verify before you say you are done
 
 1. `python scripts/ab.py --help` runs; the last A/B of the final binary against the baseline is in the ledger.
@@ -145,6 +160,8 @@ Then reply with a table (length x GPU: before, after), matches / positions, what
 - `references/case-study.md` - the Inkling port: numbers, dead ends, mistakes; how this skill was tested.
 - `references/case-study-2.md` - a second quant of the same model, a second model (hybrid MoE on two GPUs), and the
   mistakes made on the way.
+- `references/case-study-3.md` - speculative decoding on a MoE: the verify window from 36 to ~20 ms, drafting from
+  -20% to +16..24%, and the wrong ceiling estimate on the way.
 - `scripts/kregs.py` - registers, spills and shared memory per kernel of a built exe (AMD).
 - `scripts/matrix_peak.hip`, `scripts/tile_layers.hip` - the matrix cores' real rate, and what a tile loses to each part (RDNA 3).
 - `scripts/make_reference.py`, `scripts/score.py` - a llama.cpp reference and the token gate.
