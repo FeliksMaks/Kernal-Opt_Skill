@@ -208,6 +208,32 @@ lower bound (the second run hits the cache), but honest about latency. On a GPU 
 the full cost. Then compare each stage with its bytes / bandwidth: here the iGPU ran at ~78% of its floor (little to
 gain) while the eGPU's remaining gap was a long chain of short kernels (48 layer visits x ~8 launches), not bytes.
 
+## x. Bound what fusion can win before you fuse
+
+Add a timing switch that launches N empty kernels at one point of the token graph and time N = 0, 1, 4. Here (RDNA 3,
+HIP graph replay) 192 extra launches a token added ~0.2 ms: ~1 us a launch, so ~8 launches a layer visit cost at most
+~0.4 ms of an 8.8 ms token (4-5%). Every fusion tried afterwards matched that bound or lost: the router folded into
+the fused expert kernel (blocks spin waiting for the routing) was slower, the combine stage fused in was a tie, and
+another engine on RDNA 4 reported ~0.1% from fusing more neighbours. Measure the bound; skip the rewrite when it is small.
+
+## y. Long-context decode attention: count the KV bytes first
+
+At 32K tokens the full-attention visits read ~1 GB of FP16 K/V a token (here ~2.1 ms of a token, 113.9 -> 92.2 tok/s
+from 27 to 32K tokens). If the kernel already shares K/V across the query heads of a KV head (GQA) and its key splits
+fill the GPU, more splits do not help (2x and 4x were slower and changed the sums); fewer bytes do: an FP8 cache took
+32K decode 92 -> 97 tok/s (+4-5%). Also check the context setting itself: a larger KV cache can push weights out of
+VRAM (64K context: 110 -> 30 tok/s on a 20 GB card).
+
+## z. Speculative decoding loses at long context
+
+Measure drafted against plain at the context lengths people use, not only on short prompts. Here (DFlash2, GSQ file):
+4K 94.6 -> 96.0 (2.7 tokens a window), 32K 83.1 -> 77.8 (2.5): the verify window's attention grows with the cache and
+the drafter's own context work too, so drafting should switch itself off above a measured threshold. Window size: 6
+and 8 drafts were equal, 4 was 9% slower.
+
+Small exact wins worth keeping: unroll a GEMV's block loop by 3 so three blocks' loads are in flight (the Q6_K output
+head: +0.5-1%, same tokens); a full unroll (9) was slower.
+
 ## When a smaller format does not help
 
 Compute bytes per token / bandwidth first. If the token time is several times that, decode is bound by per-step cost

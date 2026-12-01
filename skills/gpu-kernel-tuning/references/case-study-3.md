@@ -62,3 +62,13 @@ The iGPU gains more: its plain tokens are bandwidth-bound and slow (~20-26 ms), 
 - A gain measured while another agent compiled and ran on the same PC did not hold on a quiet machine.
 - A fast path sized for the window (8 rows) ran on prompt chunks too: the first token was wrong.
 - The bytes-only ceiling (see above). Measure a working competitor before declaring a limit.
+
+## Later the same week (quick A/B runs, 128-256 tokens)
+
+- UD file: layers 20-23's Q5_K / Q4_K / Q5_0 experts rewritten with wide loads (pattern v): +2% on both GPUs, released.
+- Fusion bound ~1 us a launch (pattern x); router-into-expert-kernel fusion and combine fusion: no gain.
+- Long context: FP8 KV +4-5% at 32K; more attention splits slower (pattern y).
+- Drafting at 32K slower than plain (pattern z). Draft confidence cut 0.8 stayed best (0.4-0.95 tried).
+- Busy machines: two rechecks swung 64-113 tok/s while another GPU job and its CPU-side checks ran; the third, on a
+  quiet PC, showed the "+3%" was +0.5-1%. Re-measure on a quiet machine before you call a small gain.
+
