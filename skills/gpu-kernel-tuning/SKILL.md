@@ -141,6 +141,8 @@ No engine source, only serving flags? This skill does not apply. No correctness 
 - Don't estimate a speculative-decoding ceiling from bytes alone on a latency-bound engine: "a 4-token window reads
   2.2x the bytes, so at most +7%" was wrong; another engine verified 3.6 tokens for 1.7x a token's time on the same
   card. Measure a competitor on your machine before declaring a limit.
+- Don't expect "issue every load first" to help a kernel the compiler already pipelines: on a fused NVFP4 expert
+  kernel, explicit load batching and fewer, longer blocks (4 rows a warp) were 1-5% slower. Measure, then drop it.
 - Don't add a size-limited fast path to a launcher that the prompt path also calls, and don't allocate inside a
   captured graph (patterns.md u).
 

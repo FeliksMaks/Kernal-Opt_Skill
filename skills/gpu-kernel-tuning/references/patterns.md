@@ -189,6 +189,25 @@ quantized only 8 input rows: the prompt then read garbage and the first token wa
 path by the call's size, and allocate its buffers outside stream capture (no `cudaMalloc` while a graph is captured:
 use a fixed `__device__` array or allocate at load).
 
+## v. Find the minority layers: a few odd-type layers can cost far more than their share
+
+Time the expert (or projection) step per layer visit (pattern q) and sort by type. In a mixed-quant file the last
+layers used other types (Q5_K / Q4_K gate-up, Q5_0 down) than the bulk (NVFP4), went through the generic row dot, and
+cost 0.33-0.37 ms a visit against 0.16 for the rest. Two loads patterns made them slow:
+- K-quants with a warp walking a row's 256-value blocks one after the other, byte loads that wait on each other. A
+  lane a 64-value sub-block pair instead (both nibbles of 32 code bytes, its high bits, the 12 scale bytes), all in
+  16-byte loads issued together: 0.36 -> 0.31 ms.
+- 22-byte Q5_0 blocks read as eleven 2-byte loads. Read the block's aligned dwords (6 for any 2-byte offset) and
+  byte-align them in registers (`v_alignbyte`); keep the arithmetic and its order, so the result is the same to the bit:
+  -> 0.29 ms. Together +2% decode on both GPUs, the same tokens, the gate unchanged.
+
+## w. Measure what a stage costs where you may not skip it
+
+On a GPU where skipping launches is forbidden (it wedged one), duplicate a stage instead and read the added time: a
+lower bound (the second run hits the cache), but honest about latency. On a GPU where skipping is safe, removal gives
+the full cost. Then compare each stage with its bytes / bandwidth: here the iGPU ran at ~78% of its floor (little to
+gain) while the eGPU's remaining gap was a long chain of short kernels (48 layer visits x ~8 launches), not bytes.
+
 ## When a smaller format does not help
 
 Compute bytes per token / bandwidth first. If the token time is several times that, decode is bound by per-step cost
