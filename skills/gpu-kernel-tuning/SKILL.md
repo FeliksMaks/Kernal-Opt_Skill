@@ -145,6 +145,10 @@ No engine source, only serving flags? This skill does not apply. No correctness 
   kernel, explicit load batching and fewer, longer blocks (4 rows a warp) were 1-5% slower. Measure, then drop it.
 - Don't add a size-limited fast path to a launcher that the prompt path also calls, and don't allocate inside a
   captured graph (patterns.md u).
+- Don't conclude "no effect" from an opt-in kernel switch until you have seen it run: a launcher guarded by a macro
+  that only the device compile pass defines returned "not taken" on the host, so a matrix-core kernel never ran and
+  every A/B of it measured the fallback. Print once which kernel a call took, or check that the timing moved at all.
+- Don't keep a split count or tile size chosen under a sync-per-call timer: re-measure it in real decode.
 
 ## Verify before you say you are done
 
@@ -164,6 +168,8 @@ Then reply with a table (length x GPU: before, after), matches / positions, what
   mistakes made on the way.
 - `references/case-study-3.md` - speculative decoding on a MoE: the verify window from 36 to ~20 ms, drafting from
   -20% to +16..24%, and the wrong ceiling estimate on the way.
+- `references/case-study-4.md` - long-context decode on a hybrid MLA MoE over two GPUs (USB4): a matrix-core MLA
+  decode kernel, the GPU hand-off, profiling by subtraction, and what did not pay.
 - `scripts/kregs.py` - registers, spills and shared memory per kernel of a built exe (AMD).
 - `scripts/matrix_peak.hip`, `scripts/tile_layers.hip` - the matrix cores' real rate, and what a tile loses to each part (RDNA 3).
 - `scripts/make_reference.py`, `scripts/score.py` - a llama.cpp reference and the token gate.

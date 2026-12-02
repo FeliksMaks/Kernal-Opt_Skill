@@ -234,6 +234,43 @@ and 8 drafts were equal, 4 was 9% slower.
 Small exact wins worth keeping: unroll a GEMV's block loop by 3 so three blocks' loads are in flight (the Q6_K output
 head: +0.5-1%, same tokens); a full unroll (9) was slower.
 
+## aa. Latent (MLA) decode attention on the matrix cores
+
+MLA keeps one latent row per token (here 512 + 64 rope values) that every query head reads. A scalar kernel that walks
+cells a lane at a time and keeps heads in groups re-reads the cache once per group and reads the query from LDS for
+every dimension: its time is LDS traffic, so it grows with context and no split count changes it (Ling-3.2-air, 16K:
+0.55 ms a call on an RX 7900 XT whatever the splits, combine ~0). On the matrix cores, a tile of 32 cells x 32 heads:
+
+- the query once in FP16 (a tiny kernel; it stays in L1/L2), the A operand read per k-step;
+- the 4 score blocks (2 head groups x 2 cell halves) spread over 8 waves by halves of k, keys read straight from the
+  cache as B operands (32 B a lane a step), the two halves summed in LDS;
+- the latents staged once transposed in LDS, so the P.V operand is one 32 B read (a column gather from a row-major
+  tile costs 16 two-byte LDS reads a fragment - the older WMMA kernel's main cost, with every wave of a head group
+  recomputing the same scores);
+- the online softmax with one row a lane (lanes l and l+16 hold the same row), the rescale factor shuffled to the
+  accumulator's row layout.
+
+0.61 -> 0.34 ms a call at 16K, decode +7.4% (+10% with drafting), same ids. Still ~10x off the cache-read bound:
+prefetching the next tile into registers, live-length splits and paired transpose writes gave nothing measurable.
+
+## ab. A GPU hand-off without peer access: copy kernels, not two DMA copies
+
+When the link between two GPUs fails a peer-copy check (USB4 eGPU here), a layer split hands the hidden state over
+as device -> pinned host -> device: two DMA copies chained by events. For a decode step the data is tiny (a few KB),
+but each DMA submission costs: dropping only the data while keeping the event dependency took decode 45.4 -> 47.4
+tok/s, ~0.9 ms a token. Two small copy kernels through the same pinned buffer (the first GPU writes it, the second
+reads it over the bus) instead: +2-3% decode with and without drafting (windows of up to 16 rows), same ids. Measure
+the bound first with "dependency kept, data dropped": a plain skip also removes the wait between the GPUs, lets them
+overlap and showed a false +21%.
+
+## ac. Profile a kernel by subtraction when there is no profiler
+
+Without a GPU profiler (HIP on Windows), add a profiling-only bitmask that switches off parts inside the kernel (the
+score loop and its loads, the staging, the P.V products, the exponent), launch everything as usual, and time each mask
+with a sync around the call. The drop per part is its cost; what is left with all parts off is launch, sync and loop
+overhead. Then confirm any decision in real decode without the syncs: under the timer, 32 splits looked 12% faster than
+128; in real decode they were equal (and changed the ids).
+
 ## When a smaller format does not help
 
 Compute bytes per token / bandwidth first. If the token time is several times that, decode is bound by per-step cost
