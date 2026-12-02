@@ -145,6 +145,10 @@ the cache (a 7900 XT has 80 MB of Infinity Cache: a layer's weights fit). Both l
 of launch gaps" that fusing did not remove).
 Do: record an event at each stage boundary on the stream, read all elapsed times once at the end of the step, graph
 off. The GPU's own time per stage, no syncs between stages. Ids unchanged, so leave it in behind a switch.
+Caveat (HIP on Windows): with the graph off, the events also count the gaps while the host launches the next kernel,
+so a chain of tiny kernels still looks slow (Ling-3.2-air: router 2.3 ms and top-k 1.1 ms a token by events; run twice
+inside the graph, each cost at most ~0.5 ms). Trust events for the large kernels; confirm small ones in the graph
+(pattern w, or empty launches, pattern x).
 
 ## r. Compile-time variants of a hot kernel, not runtime flags
 
@@ -285,6 +289,13 @@ some matrices are read as raw Q8_0 elsewhere - limit the change to the matrices 
 Skipping low-weight experts (an expert under t x the top weight takes the top expert's id and weight 0, so it adds
 nothing and its reads hit cache) gave nothing at t = 0.1-0.2 and +3-5% at 0.3, where it already drops many experts:
 not worth its quality cost when the experts are a small share of the bytes.
+
+## ae. Bound the routed experts' share: point every slot at the top expert
+
+To learn what reading the routed experts costs inside the real token graph, give the other slots the top expert's id
+and weight 0 (output changes, timing only): their reads then hit the cache, and the speed-up is ~all of the experts'
+memory traffic. On Ling-3.2-air (512 experts of ~2.6 MB, 8 a token) it was ~1.1 ms of a ~19 ms token, so a faster
+expert kernel could win ~5% at most: a port of tuned expert kernels was not worth hours of work and a new gate.
 
 ## When a smaller format does not help
 

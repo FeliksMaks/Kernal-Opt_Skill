@@ -51,3 +51,12 @@ matrix-core kernel all gave the same time. Two reasons, found in that order:
 - Requantising the KDA projections at load (patterns.md ad): Q6_K +13% with an equal gate, now the default.
 - INT8 MLA cache: no decode gain; +3% with drafting at 16K only because the FP16 cache had pushed a few experts to SSD.
 - Expert skipping by weight: +0-5%, not kept.
+
+## Third round: where nothing was left
+
+- Empty launches in the graph: ~1.2 us each, so fusing the router, top-k and plan kernels would save ~0.5%.
+- Every expert slot pointed at the top expert (patterns.md ae): 51.6 -> 56.8 tok/s, ~1.1 ms of expert reads a token.
+  The expert kernels already stream near the bandwidth; no port.
+- Per-kernel GPU events with the graph off made the router and top-k look like 3.4 ms; run twice in the graph they
+  cost at most ~0.5 ms each (patterns.md q caveat). KDA's own kernels ~1.4 ms; the rest is weight reads.
+- Verdict: the iGPU path is near its bandwidth; the remaining levers are fewer bytes (a quality trade) or the split.
