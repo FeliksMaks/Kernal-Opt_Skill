@@ -43,3 +43,11 @@ matrix-core kernel all gave the same time. Two reasons, found in that order:
 - A split count chosen under a sync timer did not hold in real decode.
 - The build failed with "permission denied" on the exe: a benchmark from an earlier A/B was still running it. Wait
   for every run before rebuilding.
+
+## Second round: bytes, not kernels
+
+- The ceiling: ~4.3 GB a token (KDA projections ~68 MB a layer in Q8_0, 8 experts ~21 MB, shared + router ~9 MB),
+  ~2.9 GB of it on the 8060S: ~13 ms at spec bandwidth, ~16 ms realistic, against 21 ms measured (47 tok/s).
+- Requantising the KDA projections at load (patterns.md ad): Q6_K +13% with an equal gate, now the default.
+- INT8 MLA cache: no decode gain; +3% with drafting at 16K only because the FP16 cache had pushed a few experts to SSD.
+- Expert skipping by weight: +0-5%, not kept.

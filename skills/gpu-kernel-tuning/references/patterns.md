@@ -271,6 +271,21 @@ with a sync around the call. The drop per part is its cost; what is left with al
 overhead. Then confirm any decision in real decode without the syncs: under the timer, 32 splits looked 12% faster than
 128; in real decode they were equal (and changed the ids).
 
+## ad. Count the bytes per token by tensor kind before tuning kernels
+
+List every tensor kind with its type, size and how many layers read it per token (a few lines of Python over the
+GGUF header). On Ling-3.2-air (512 experts, 8 used) the quantized experts were not the main cost: the linear-attention
+layers' projections were stored as Q8_0 (~68 MB a layer, 35 layers) against ~21 MB of routed experts a layer, and they
+were most of the slow GPU's time. Requantising only those projections as the model loads (dequantize Q8_0, then
+ggml_quantize_chunk to a type the decode GEMVs already read, rows spread over CPU threads: +15-30 s of load):
+Q6_K +12-13% decode with the gate equal to the original path (185/192 vs 184/192), Q5_K +18% (182/192), IQ4_NL +24%
+(180/192). Decode speed followed the bytes almost exactly. Requantising every Q8_0 matrix broke the model (NaN routing):
+some matrices are read as raw Q8_0 elsewhere - limit the change to the matrices whose only reader is the GEMV.
+
+Skipping low-weight experts (an expert under t x the top weight takes the top expert's id and weight 0, so it adds
+nothing and its reads hit cache) gave nothing at t = 0.1-0.2 and +3-5% at 0.3, where it already drops many experts:
+not worth its quality cost when the experts are a small share of the bytes.
+
 ## When a smaller format does not help
 
 Compute bytes per token / bandwidth first. If the token time is several times that, decode is bound by per-step cost

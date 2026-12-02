@@ -149,6 +149,8 @@ No engine source, only serving flags? This skill does not apply. No correctness 
   that only the device compile pass defines returned "not taken" on the host, so a matrix-core kernel never ran and
   every A/B of it measured the fallback. Print once which kernel a call took, or check that the timing moved at all.
 - Don't keep a split count or tile size chosen under a sync-per-call timer: re-measure it in real decode.
+- Don't assume the experts dominate a MoE's bytes: with many small experts, dense projections stored at Q8_0 can cost
+  more per token (patterns.md ad). Count bytes per tensor kind first.
 
 ## Verify before you say you are done
 
