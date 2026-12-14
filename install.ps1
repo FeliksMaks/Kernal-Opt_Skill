@@ -3,7 +3,6 @@ param([switch]$Copy)
 $ErrorActionPreference = "Stop"
 $src = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "skills\gpu-kernel-tuning"
 $targets = @(
-    @{ agent = "Claude Code"; home = "$HOME\.claude" },
     @{ agent = "Codex CLI"; home = "$HOME\.codex"; dir = "$HOME\.agents\skills" },
     @{ agent = "Cline"; home = "$HOME\.cline" },
     @{ agent = "Hermes Agent"; home = "$env:LOCALAPPDATA\hermes" },

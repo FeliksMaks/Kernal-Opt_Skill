@@ -8,10 +8,7 @@ It was written from a complete optimization of an MoE engine on AMD GPUs (Inklin
 Radeon 8060S, HIP): decode 94 -> 109 tok/s and 4K-token prompts 650 -> 3,800 tok/s on the RX 7900 XT, every step checked
 against llama.cpp. The method is not tied to that model or vendor; `references/any-model.md` maps it to other
 architectures, weight formats, GPUs and engines, and marks what was tested.
-Since then it was applied to a second quant of the same model (ISTA-DASLab's GSQ-RCO file: decode 65 -> 103 tok/s on
-the RX 7900 XT) and to a second model in another engine (Ling-3.2-air on a Strix Halo iGPU plus an RX 7900 XT over
-USB4: 4K prompts 460 -> 810 tok/s, decode 51.7 -> 64.2 tok/s from one stream join inside the token graph);
-`references/case-study-2.md` has both.
+Since then it was applied to a second quant of the same model (ISTA-DASLab's GSQ-RCO file: plain decode 65 -> 112.7 tok/s and DFlash2 speculative codegen up to 171 tok/s on the RX 7900 XT; 48.9 plain / 80-86 DFlash2 tok/s on the Radeon 8060S), to a second model in another engine (Ling-3.2-air on a Strix Halo iGPU plus an RX 7900 XT over USB4: 4K prompts 460 -> 810 tok/s, decode 51.7 -> 64.2 tok/s), and to a Rust + Vulkan Qwen4-35B-A3B engine on Windows AMDVLK (RX 7900 XT 2,642 tok/s prefill / 228 tok/s decode; Radeon 8060S 836 tok/s prefill / 92.8 tok/s decode — 94.1% of plain bandwidth ceiling). `SKILL.md` now includes the full RDNA 3 / 3.5 Vulkan & HIP playbook and small-model autonomous loop guardrails.
 
 ## Contents
 
@@ -41,8 +38,7 @@ or copy `skills/gpu-kernel-tuning` there.
 
 | Agent | Skills directory |
 |---|---|
-| Claude Code | `~/.claude/skills/` |
-| Codex CLI | `~/.agents/skills/` |
+| Codex CLI / Antigravity | `~/.agents/skills/` |
 | Cline | `~/.cline/skills/` (or `.cline/skills/` in a project) |
 | Hermes Agent | `~/.hermes/skills/` on Linux and macOS, `%LOCALAPPDATA%\hermes\skills\` on Windows |
 | DeepSeek Harness (dsh) | `~/.dsh/skills/` |

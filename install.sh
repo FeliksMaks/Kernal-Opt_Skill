@@ -12,7 +12,6 @@ while IFS='|' read -r agent home dir; do
   if [ $copy = 1 ]; then cp -r "$src" "$dst"; else ln -s "$src" "$dst"; fi
   echo "$agent: $dst"
 done <<EOF
-Claude Code|$HOME/.claude|$HOME/.claude/skills
 Codex CLI|$HOME/.codex|$HOME/.agents/skills
 Cline|$HOME/.cline|$HOME/.cline/skills
 Hermes Agent|$HOME/.hermes|$HOME/.hermes/skills

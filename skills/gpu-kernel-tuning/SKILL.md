@@ -60,9 +60,7 @@ No engine source, only serving flags? This skill does not apply. No correctness 
      measure the floor (the smallest kernel with a sync) per GPU and subtract it: on an eGPU it was 0.1 ms, which makes
      every small kernel look slow. If the kernels' sum is well under the graph's time, the cost is between them.
    - *Why a matrix kernel is under its peak*: `scripts/tile_layers.hip` adds barriers, decode and loads one at a time.
-   - A profiler that synchronises after each kernel overstates small ones, and a duplicated group reads its second
-     copy from cache. For a stage breakdown use GPU timestamps: an event at each stage boundary, read once a step,
-     graph off (patterns.md q). Confirm with the A/B.
+   - A profiler that synchronises after each kernel overstates small ones. Confirm with the A/B.
 
 4. **Change one thing, behind an environment variable that turns it off.** Read the matching section of
    `references/patterns.md` before you write code.
@@ -79,9 +77,6 @@ No engine source, only serving flags? This skill does not apply. No correctness 
       general path.
    k. Dense weights in a mix of formats: requantize to the fast path's format at load, gated, with a switch.
    l. Graph time far above the sum of its kernels: look for event joins between streams; run small side work inline.
-   r. An optional path in a hot kernel: a compile-time variant, never a runtime flag (it slowed the default 7%).
-   s. Speculative decoding slower than plain: make the verify window cheap and exact (decode-once grouped experts,
-      multi-row exact GEMVs, the token path's attention per row), then t. adaptive drafting. Check drafted == plain.
 
 5. **Check the output before you believe the speed.**
    - Same ids as the old build at every length: go on.
@@ -134,24 +129,6 @@ No engine source, only serving flags? This skill does not apply. No correctness 
 - Don't size a multi-GPU split for the context you tested: the KV cache grows with it and the split that fit at 8K
   spilled at 64K.
 
-- Don't benchmark a fresh build before checking its build type: CMake defaulted to Debug (-O0) because the default
-  was set after `project()`; the engine ran 40x slower and looked like a kernel bug. Set it before `project()`.
-- Don't time while another job compiles or runs on the same PC: host-staged multi-GPU paths stalled, and an A/B under
-  another agent's load showed a false +5%. Re-measure on a quiet machine before keeping a gain.
-- Don't estimate a speculative-decoding ceiling from bytes alone on a latency-bound engine: "a 4-token window reads
-  2.2x the bytes, so at most +7%" was wrong; another engine verified 3.6 tokens for 1.7x a token's time on the same
-  card. Measure a competitor on your machine before declaring a limit.
-- Don't expect "issue every load first" to help a kernel the compiler already pipelines: on a fused NVFP4 expert
-  kernel, explicit load batching and fewer, longer blocks (4 rows a warp) were 1-5% slower. Measure, then drop it.
-- Don't add a size-limited fast path to a launcher that the prompt path also calls, and don't allocate inside a
-  captured graph (patterns.md u).
-- Don't conclude "no effect" from an opt-in kernel switch until you have seen it run: a launcher guarded by a macro
-  that only the device compile pass defines returned "not taken" on the host, so a matrix-core kernel never ran and
-  every A/B of it measured the fallback. Print once which kernel a call took, or check that the timing moved at all.
-- Don't keep a split count or tile size chosen under a sync-per-call timer: re-measure it in real decode.
-- Don't assume the experts dominate a MoE's bytes: with many small experts, dense projections stored at Q8_0 can cost
-  more per token (patterns.md ad). Count bytes per tensor kind first.
-
 ## Verify before you say you are done
 
 1. `python scripts/ab.py --help` runs; the last A/B of the final binary against the baseline is in the ledger.
@@ -168,11 +145,53 @@ Then reply with a table (length x GPU: before, after), matches / positions, what
 - `references/case-study.md` - the Inkling port: numbers, dead ends, mistakes; how this skill was tested.
 - `references/case-study-2.md` - a second quant of the same model, a second model (hybrid MoE on two GPUs), and the
   mistakes made on the way.
-- `references/case-study-3.md` - speculative decoding on a MoE: the verify window from 36 to ~20 ms, drafting from
-  -20% to +16..24%, and the wrong ceiling estimate on the way.
-- `references/case-study-4.md` - long-context decode on a hybrid MLA MoE over two GPUs (USB4): a matrix-core MLA
-  decode kernel, the GPU hand-off, profiling by subtraction, and what did not pay.
 - `scripts/kregs.py` - registers, spills and shared memory per kernel of a built exe (AMD).
 - `scripts/matrix_peak.hip`, `scripts/tile_layers.hip` - the matrix cores' real rate, and what a tile loses to each part (RDNA 3).
 - `scripts/make_reference.py`, `scripts/score.py` - a llama.cpp reference and the token gate.
 - `scripts/ab.py` - alternating A/B of engine commands: medians, spread, ids.
+
+
+---
+
+## General AMD RDNA 3 / 3.5 Playbook (Vulkan & ROCm HIP — Small-Model Ready)
+
+Use this playbook when tuning any local LLM engine on AMD RDNA 3 (`gfx1100` / `gfx1101`) or RDNA 3.5 unified-memory (`gfx1151`) GPUs under Windows or Linux — including when an autonomous tuning loop is driven by a **smaller local coding model** running on one GPU while benchmarking the target engine on the other GPU.
+
+### Small-Model Autonomous Loop Guardrails
+1. **Compute the physical ceiling first:**
+   - Plain decode ceiling (tok/s) = `Effective DRAM Bandwidth (GB/s) ÷ Active Weights Read per Token (GB)` (include looped layers!).
+   - Speculative verify-window ceiling = `Expected Accepted Tokens ÷ (Verify Window Bytes ÷ Effective BW + Draft Step Time)`.
+   - Never guess where time goes — run a per-stage profiler (`kprof` / GPU timestamps / stage duplication) first and attack ONLY the #1 stage.
+2. **One change per commit, mandatory A/B, strict parity gate:**
+   - Change **one kernel or tile parameter at a time**.
+   - Run alternating A/B (old vs. new) on the **same prompt and greedy seed**.
+   - Verify exact output parity (same greedy token IDs or teacher-forced top-1 match). **Revert immediately** if throughput drops or output diverges.
+3. **Device & memory safety:**
+   - Always select GPUs by **device name** (Windows HIP/Vulkan indices swap across reboots) and compile for all present targets (`gfx1100;gfx1101;gfx1151`).
+   - Never run two heavy GPU benchmarks on the *same* GPU simultaneously. If using a local tuner model on the iGPU while benchmarking on the eGPU (or vice versa), pin each process strictly to its own GPU on separate ports.
+   - Respect Host RAM vs. UMA split: keep host-side caches bounded (e.g. `<= 256 MiB` on 16 GB host RAM; `<= 8–12 GiB` pinned overflow on 32 GB+ host RAM).
+
+### Proven RDNA 3 / 3.5 Kernel Patterns
+1. **100% SIMD Lane Utilization on Sub-Block Reductions (Wave32):**
+   - Check `n_subblocks = K / block_size` against `wave_size = 32`. If `n_subblocks % 32 != 0` (e.g. `72` or `36` sub-blocks), 32 lanes/row wastes 25–44% of wave cycles on the tail iteration!
+   - Fix: assign **8 lanes/row (4 rows/wave)** when `n_subblocks % 8 == 0` (`72 / 8 = 9` exact iterations, 3 XOR shuffles) and **4 lanes/row (8 rows/wave)** when `n_subblocks % 4 == 0` (`36 / 4 = 9` exact iterations, 2 XOR shuffles).
+2. **VGPR Occupancy > Wide Unrolling on RDNA 3 (`__launch_bounds__` + `NC=4`):**
+   - RDNA 3 wave occupancy drops sharply past ~64–96 VGPRs/lane.
+   - Always annotate hot kernels with `__launch_bounds__(block_threads)`.
+   - On grouped multi-token MoE verify kernels, chunk token accumulators to `NC = 4` (not `8`) and keep register tiles compact (`4×4` = 16 float accumulators/lane).
+   - *Verified RDNA 3 A/B trap:* `8×8` register tiles (64 accs/lane), `uvec4` 128-bit loads that double live register count, and `64×64` LDS tiles with two barriers per 16-element k-step all regressed against a **barrier-free `4×4` `uvec2` FMA tile**.
+3. **Windows AMDVLK `GL_KHR_cooperative_matrix` Fallback:**
+   - If a Vulkan driver crashes on BDA `coopMatLoad` prefill shaders on Windows, keep native WMMA for Linux Mesa RADV and dispatch a **barrier-free `4×4` `uvec2` FP32 FMA shader** under `NO_WMMA=1` on Windows — unlocks 4×–20× prefill over scalar matvec fallback.
+4. **Type-Specialize Multi-Row Quant Kernels & Use Dword/Vector Loads:**
+   - Never leave a runtime `switch (quant_type)` inside a multi-row `__global__` kernel (`mv_blocks_multi`): template on `<TYPE, MT>` so the compiler dead-code-eliminates unused quant paths and halves VGPR count.
+   - Replace byte-by-byte `Q6_K` weight loads and scalar `uint16_t` activation loads with 32-bit dword loads (`ql`, `qh`) and 64-bit `uint2` (`__half2`) / 128-bit `float4` activation loads.
+5. **Eliminate Un-Graphed Launch Overhead in Speculative Drafters (Fusion + HIP Graph Capture):**
+   - On Windows WDDM, every un-graphed launch costs ~20–30 µs. Fuse adjacent drafter ops (`Q+K+V` in 1 GEMV, `Gate+Up+SiLU` in 1 GEMV, `Conv+ResidualAdd` in 1 kernel, single-kernel block init instead of `cudaMemcpyAsync` loops) and unlock full block width with an online confidence-vs-latency width policy.
+   - **Pre-record the entire drafter forward pass into a HIP Graph (`hipStreamBeginCapture` / `hipGraphLaunch`):** keep only pointer-varying init (`df_init_h_kernel`) and a tiny 8-byte H2D parameter upload (`d_params[2] = {pos, anchor}`) outside the graph, and capture two graphs (single-block attention for `nk <= 256` with fixed shared memory, and fixed-`S=16` split attention for `nk > 256` computing `per = (nk + S - 1) / S` inside the kernel). Eliminates ~45 un-graphed launches per verify step on Windows WDDM.
+   - **Apply 8-lane / 4-lane sub-warp reductions to plain-token `row_dot_i8` expert kernels too** (`72 / 8 = 9` exact iters for gate+up, `36 / 4 = 9` exact iters for down, `__launch_bounds__`): delivered **+9.7%** plain decode on 84-CU discrete RDNA 3 and **+8.7%** on 40-CU RDNA 3.5 UMA with identical token prefix.
+6. **Zero-Spill Multi-GPU Splits & Host Prefetch:**
+   - Never let an eGPU + iGPU split spill even 10% of experts to NVMe SSD when a slightly more balanced split fits 100% resident across both GPUs.
+   - When large embedding/PLE tables stream from NVMe, batch OS prefetch (`PrefetchVirtualMemory` on Windows / `madvise` on Linux) and add a small direct-mapped in-RAM row cache (bit-exact) to eliminate repeated page faults.
+7. **Bandwidth-Dependent & CU-Count-Dependent Tuning (Always A/B per GPU!):**
+   - Requantizing dense `Q8_0 → Q6_K` helps on lower-bandwidth unified memory (~240 GB/s) where DRAM bytes dominate, but can regress on high-bandwidth discrete GPUs (~775+ GB/s) where extra `Q6_K` unpacking ALU costs more than saved bytes.
+   - **Workgroup count vs. CU count (`MV_WAVE4` & `MVR_IQ_RPG`):** High-CU discrete GPUs (84 CUs, RX 7900 XT) need smaller `RPG` (`8/32`) + `Wave32` to spawn enough workgroups to saturate all CUs (**+6.1%**), whereas lower-CU unified-memory iGPUs (40 CUs, Strix Halo 8060S) already saturate all CUs with `Wave64` + `RPG 16/64` (**92.8 tok/s = 94.1% of bandwidth ceiling**, vs. −18.6% with `Wave32 + 8/32`). Always store per-GPU launch overrides rather than one global setting!
