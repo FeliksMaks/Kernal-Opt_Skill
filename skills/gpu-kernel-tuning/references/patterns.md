@@ -309,6 +309,11 @@ check, and gate it with `test-backend-ops` over the quant plus a greedy MD5 of a
 run. Re-sweep the draft length after the tile lands: it moved from 7 to 12 (+19-24%) once batches 9-16 were cheap.
 Check every weight type the verify batch uses.
 
+## ag. A verify-cap or draft-width cut is a workload trade-off, not a universal speedup
+
+Recognise: a patch truncates speculative verification (cap = N proposals + anchor) or shortens the draft block because the verify kernel is inefficient at full width (e.g. an RDNA3 WMMA few-column kernel using eight columns). Measure code, prose and technical prompts separately, and report visible vs effective (wall-clock) tokens/s.
+On RX 7900 XT: `GLIMMER_VERIFY_CAP=7` with `draft-dflash2` n_max 15 lost on Vulkan (79.7 -> 57.4 tok/s AtomicChat; 76.2 -> 69.1 Unsloth) and lost on AtomicChat ROCm (83.5 -> 78.5), while on Unsloth ROCm it lifted 83.0 -> 87.8 but only tied the existing `draft-dflash` n11 (87.1). Chat prompts: dflash2 n15 on AtomicChat gave code 127.3 visible / 108.1 effective vs 101.3 / 90.3 for width 4, but story 33.8 vs 48.5 and tech 53.2 vs 70.2. A 134.8 tok/s headline was that code cell on another GPU; the existing config already reached 129.3 / 107.8 there. Gate every cap with greedy hash parity and keep it opt-in unless the target workload is the one that gains.
+
 ## When a smaller format does not help
 
 Compute bytes per token / bandwidth first. If the token time is several times that, decode is bound by per-step cost
