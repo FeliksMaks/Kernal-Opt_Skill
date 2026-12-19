@@ -145,6 +145,9 @@ Then reply with a table (length x GPU: before, after), matches / positions, what
 - `references/case-study.md` - the Inkling port: numbers, dead ends, mistakes; how this skill was tested.
 - `references/case-study-2.md` - a second quant of the same model, a second model (hybrid MoE on two GPUs), and the
   mistakes made on the way.
+- `references/llama-cpp-vulkan-rdna3.md` - a worked llama.cpp Vulkan case on RDNA 3 (dense Q4_K): ceiling math, the
+  narrow-N verify GEMM tile cliff and the upstream cm1 MMQ shader PR (+25% prefill), the runtime codegen trap, the
+  MSVC build recipe, the greedy gate, and the speculative draft-length re-sweep.
 - `scripts/kregs.py` - registers, spills and shared memory per kernel of a built exe (AMD).
 - `scripts/matrix_peak.hip`, `scripts/tile_layers.hip` - the matrix cores' real rate, and what a tile loses to each part (RDNA 3).
 - `scripts/make_reference.py`, `scripts/score.py` - a llama.cpp reference and the token gate.

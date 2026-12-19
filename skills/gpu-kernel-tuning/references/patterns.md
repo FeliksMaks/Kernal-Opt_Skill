@@ -297,6 +297,18 @@ and weight 0 (output changes, timing only): their reads then hit the cache, and 
 memory traffic. On Ling-3.2-air (512 experts of ~2.6 MB, 8 a token) it was ~1.1 ms of a ~19 ms token, so a faster
 expert kernel could win ~5% at most: a port of tuned expert kernels was not worth hours of work and a new gate.
 
+## af. Speculative verify batch falls off a GEMM tile cliff
+
+Recognise: short draft lengths are fine, but a server with n_max >= 9 is much slower than n_max 7-8 (here 55 tok/s at
+n_max 9-12 vs 76 at n_max 7). The verify step runs a batched matmul with N = draft length + 1 columns; if the quant's
+tile has a minimum width of 32 columns, every N in 9..31 pads to 32 with mostly empty work. On llama.cpp Vulkan the
+cm1 int8 MMQ path only had 32x32 / 64x64 tiles.
+
+Add a narrow tile (16x16 for N <= 16, 64x32 for 17 <= N <= 32) to the dispatch, keeping the shared-memory eligibility
+check, and gate it with `test-backend-ops` over the quant plus a greedy MD5 of a speculative run against the plain
+run. Re-sweep the draft length after the tile lands: it moved from 7 to 12 (+19-24%) once batches 9-16 were cheap.
+Check every weight type the verify batch uses.
+
 ## When a smaller format does not help
 
 Compute bytes per token / bandwidth first. If the token time is several times that, decode is bound by per-step cost

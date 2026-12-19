@@ -65,6 +65,8 @@ Waiting or streaming, per kernel: `stream time = bytes / measured bandwidth`. If
 | llama.cpp | edit the backend's op (ggml-cuda / -hip / -vulkan / -sycl / -metal); switch by environment variable; gate against an unpatched build |
 | vLLM, SGLang, TensorRT | kernels are in libraries: try flags and versions first |
 
+A worked llama.cpp case (Vulkan backend on a dense Q4_K model, RDNA 3): `references/llama-cpp-vulkan-rdna3.md`.
+
 ## Order of work for a new model
 
 1. Worksheet, gate and baseline. 2. Rank kernel groups by (time - ideal time). 3. Take the largest and its pattern from the tables.
