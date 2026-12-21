@@ -229,3 +229,5 @@ Use this playbook when tuning any local LLM engine on AMD RDNA 3 (`gfx1100` / `g
   - Do **not** remove LDS from EXL3's sliding bitstream (regresses `-21%` due to uncoalesced scalar loads).
   - Replacing the 4-byte sum with `v_sad_u8` alone is timing-neutral; breaking the VALU ceiling requires pre-rotated `FWHT128` + INT8 `v_dot4_i32_iu8` (`- 510 * sum(x_i)` group correction).
 - **Transferable `ROCm/plasm` patterns:** Two-stage 2-bit Lloyd-Max screened LM head + exact top-K rescore (`2x–8x` less vocab traffic, exact greedy parity); deduplicated active-expert MoE dispatch across speculative verify batches (`B=4..8`).
+
+See [Native cache, draft and NPU checks](references/native-cache-npu.md) for controlled prefix comparisons, HIP regression diagnosis and verified accelerator placement.
