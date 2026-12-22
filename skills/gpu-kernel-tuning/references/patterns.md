@@ -314,6 +314,22 @@ Check every weight type the verify batch uses.
 Recognise: a patch truncates speculative verification (cap = N proposals + anchor) or shortens the draft block because the verify kernel is inefficient at full width (e.g. an RDNA3 WMMA few-column kernel using eight columns). Measure code, prose and technical prompts separately, and report visible vs effective (wall-clock) tokens/s.
 On RX 7900 XT: `GLIMMER_VERIFY_CAP=7` with `draft-dflash2` n_max 15 lost on Vulkan (79.7 -> 57.4 tok/s AtomicChat; 76.2 -> 69.1 Unsloth) and lost on AtomicChat ROCm (83.5 -> 78.5), while on Unsloth ROCm it lifted 83.0 -> 87.8 but only tied the existing `draft-dflash` n11 (87.1). Chat prompts: dflash2 n15 on AtomicChat gave code 127.3 visible / 108.1 effective vs 101.3 / 90.3 for width 4, but story 33.8 vs 48.5 and tech 53.2 vs 70.2. A 134.8 tok/s headline was that code cell on another GPU; the existing config already reached 129.3 / 107.8 there. Gate every cap with greedy hash parity and keep it opt-in unless the target workload is the one that gains.
 
+## ah. Overlap independent weight loads before switching to dp4a
+
+Recognise: a quantized Vulkan/HIP GEMV is memory-latency bound (not ALU bound). Replacing scalar/float dequantization with `dotPacked4x8EXT` / `dp4a` can *regress* latency and shift outputs, while issuing independent matrix loads (e.g., gate + up row structs) back-to-back before evaluating the first dot product hides memory latency cleanly and stays bit-exact. On AMD Windows Vulkan, `vkCmdWriteTimestamp` can overlap across dispatches, making single-kernel deltas misleading — always gate by total GPU time per token / wall wait plus output hash parity.
+
+## ai. Do not assume Linux multi-stream overlap flags win on Windows WDDM
+
+Recognise: side-branch stream overlaps (`SH_STREAM`, `SIDE_MIXER`) and async launch threads that win under Linux HSA user-mode queues can trigger WDDM submission barriers on Windows HIP, turning small theoretical overlaps into severe regressions (`-39%` to `-60%` measured on discrete RDNA 3). Always A/B test multi-stream and async-launch switches directly on the target OS driver — synchronous single-stream launch frequently wins on Windows.
+
+## aj. Keep sliding-window KV higher precision with mixed speculative KV quant
+
+Recognise: on hybrid full+sliding-window attention models running speculative DFlash decoding, dropping main KV from `q8_0` to `q4_0` while keeping sliding-window KV at `q8_0` (`--kv q4_0 --kv-swa q8_0 --suffix 0`) can cut memory traffic and lift code decode meaningfully (`+10–27%` measured) with minor greedy trajectory shift. Disabling suffix drafting when WMMA verify dominates avoids wasted short-branch rounds.
+
+## ak. Check upstream `mmvq.cu` per-arch whitelists and half-warp short-K rows
+
+Recognise: upstream `llama.cpp` `MMVQ_PARAMETERS_RDNA3_0` falls through to `nwarps=1, rows=1` for `Q4_K` and `IQ4_XS` (`prefetch_l2` is a no-op on HIP). Promoting `nwarps=8, rows=2` (`rows=4` regresses) gives clean exact-MD5 decode gains (`+4.6%` `Q4_K`, `+1.2%` `IQ4_XS`). Separately, for short-K (`nb=2`) `IQ3_S` MoE down projections, a 32-lane/row warp leaves 50% of lanes idle — switching to 16-lane half-warps with `RPT=2` (32 rows/block, 4x fewer 2 KB LDS codebook loads) improves utilization without hurting parity.
+
 ## When a smaller format does not help
 
 Compute bytes per token / bandwidth first. If the token time is several times that, decode is bound by per-step cost
