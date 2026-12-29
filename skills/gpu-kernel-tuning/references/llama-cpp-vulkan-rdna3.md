@@ -54,7 +54,15 @@ Worked example: dense 30B hybrid-attention GGUF (52 layers, 13 global + 39 slidi
 
 ## What was not tested / left open
 
-- Tuning a custom ROCm/HIP build for decode; wiring ROCm as a Studio option for max prefill (Studio stays on tuned Vulkan: best plain decode plus big DFlash gain).
+- Tuning a custom ROCm/HIP build for decode. Studio can select the existing ROCm or Vulkan build.
 - A persistent disk Vulkan pipeline cache or bundled glslc to get codegen fusion without runtime JIT.
 - `-ub 1024` with vision + DFlash at 131k (VRAM not verified); only text-only deep prefill.
 - Plain decode above 42 tok/s: the gap is ~2.5-3 ms/token of non-matvec overhead; no exact-safe lever found.
+
+## Fine-tuned Muse IQ4_XS checkpoints
+
+- Pin the repository revision and verify file size and SHA-256 before benchmarking. If the checkpoint download stalls, close your own downloader before reading the partial length. Verify each bounded HTTP Content-Range and the final full-file digest.
+- Treat a fine-tune or a quantization change as its own target. An accepted Muse model architecture and a working base DFlash2 checkpoint establish functional compatibility. Re-run width 0, 1, and the base recipe with the same prompts, projector, allocation, KV type, sampling and batching on each backend. Identical ordinary GGUF metadata cannot guarantee draft acceptance or greedy parity.
+- Run a real image request with draft enabled at the target allocation. An unchanged projector can have several precisions with different memory costs. Check the actual image answer, then report allocated context and actual prompt length separately.
+- Compare server-native timings through the app or agent relay with the timings displayed on the dashboard. Count input and output tokens from backend fields, and use cache progress to distinguish newly processed tokens from input tokens. Discard samples from a replaced engine. Don’t use wall time, SSE chunk count, or a loosely matched log line as a substitute for GPU generation rate.
+- Record raw `/completion` token tests and real `/v1/chat/completions` runs separately. The chat template, reasoning, prompt length, draft hit rate, and vision processing all affect observed latency.

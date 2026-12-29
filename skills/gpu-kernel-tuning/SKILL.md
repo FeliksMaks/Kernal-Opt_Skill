@@ -1,7 +1,6 @@
 ---
 name: gpu-kernel-tuning
 description: Speed up the GPU kernels of any local LLM engine that already works, for any model (MoE, dense, looped, hybrid), quant and GPU (proven with HIP/ROCm on AMD RDNA 3; the method carries to CUDA, SYCL and Metal) - decode tok/s, prompt (prefill) tok/s and first-prompt time - without changing its output. Finds kernels that wait on memory latency, batches their loads bit-for-bit, moves prompt work onto the matrix cores, removes launches, copies and first-launch costs, and proves each step with alternating A/B runs and a token check. Use when asked to optimise, rewrite or port GPU kernels, raise decode or prefill speed towards the bandwidth ceiling, or work out why an engine is far below it.
-whenToUse: "The user has a working GPU inference engine with source code and wants its kernels faster: decode, prompt speed or short prompts, on AMD, NVIDIA, Intel or Apple GPUs, for any model."
 ---
 
 # Tuning the GPU kernels of a working LLM engine
@@ -129,6 +128,13 @@ No engine source, only serving flags? This skill does not apply. No correctness 
 - Don't size a multi-GPU split for the context you tested: the KV cache grows with it and the split that fit at 8K
   spilled at 64K.
 
+## Measure the kernel and the model separately
+
+- Establish a read-bandwidth reference on each GPU with data larger than its last-level cache. Use GPU event timestamps, a read checksum, a geometry sweep and repeated trials. Keep advertised bandwidth, measured streaming rate and effective packed-weight bytes per second separate. Physical memory-controller utilization requires hardware counters.
+- Estimate weight traffic from the actual checkpoint. Count selected experts, distinguish an embedding lookup from the full output head, and account separately for MTP, KV, host transfers and reused weights. Prioritize operations by time and data volume. A large gain on a small share of the work can disappear in a full-model benchmark.
+- Check candidate output before timing. Use the same binary and a narrow dispatch toggle when comparing full-model runs. Keep prompts, generation limits, context and sampling fixed. Remove first-load warmup from steady-state rates and report it separately. Compare greedy token IDs or API output hashes.
+- Validate a launch fusion using the loader's actual pointers, output layout, route permutations and per-projection scales. Keep independent transforms when scales differ. Compare with separate device launches and an independent reference, reporting byte parity and numerical tolerances separately.
+
 ## Verify before you say you are done
 
 1. `python scripts/ab.py --help` runs; the last A/B of the final binary against the baseline is in the ledger.
@@ -230,12 +236,31 @@ Use this playbook when tuning any local LLM engine on AMD RDNA 3 (`gfx1100` / `g
   - Replacing the 4-byte sum with `v_sad_u8` alone is timing-neutral; breaking the VALU ceiling requires pre-rotated `FWHT128` + INT8 `v_dot4_i32_iu8` (`- 510 * sum(x_i)` group correction).
 - **Transferable `ROCm/plasm` patterns:** Two-stage 2-bit Lloyd-Max screened LM head + exact top-K rescore (`2x–8x` less vocab traffic, exact greedy parity); deduplicated active-expert MoE dispatch across speculative verify batches (`B=4..8`).
 
+## Bounded local-model assistance
+
+Give the local worker one concrete tuning hypothesis, a small output budget and a bounded retry count. On a two-device system, place the worker on the opposite device for candidate preparation. Stop it before collecting final timings. When the measured engine uses both devices, give the worker a turn only between runs. Log the hypotheses and gates privately, and promote only verified, reproducible improvements.
+
+Use [Speculative decode and context gates](references/speculative-context-gates.md) to compare draft widths and context allocations. Separate actual input length from reserved context, and record prefix reuse and token parity.
+
+For multi-GPU inference, use [Cross-device GPU tuning gate](references/cross-device-gating.md) to review synchronization, worker placement, and Git promotion.
 See [Native cache, draft and NPU checks](references/native-cache-npu.md) for controlled prefix comparisons, HIP regression diagnosis and verified accelerator placement.
 
-## Verified Multi-GPU, IQ Quant & Speculative Decode Lessons
-- **Non-blocking stream vs default-stream `cudaMemset` race:** On CUDA/HIP, streams created with `cudaStreamNonBlocking` do *not* implicitly synchronize with stream `0`. Zeroing newly allocated or cleared sequence state (`conv_hist`, recurrent states, KV caches, hidden buffers) with `cudaMemset(...)` races the first forward pass on a non-blocking compute stream and causes intermittent first-request Layer-0 divergence. Always use `cudaMemsetAsync(p, 0, n, compute_stream)`. Confirm with an A/B toggle in the same binary and per-layer hashes.
-- **Cross-CU GPU wall-clock timestamps on AMD RDNA 3/3.5:** `clock64()` can wrap or skew across CUs/XCDs; use monotonic `wall_clock64()` (100 MHz on RDNA 3/3.5, 1 tick = 10 ns) for per-layer/per-stream profiling.
-- **Adaptive speculative-draft throttling check:** Always log `offered` alongside `kept`. Adaptive draft policies can silently clamp `n_max` to `1` even when `spec=3` or `spec=4` is requested. A/B `adaptive=off` with explicit `n_min` and `suffix_draft=on` across separate code, prose, and repetitive fixtures (verify exact greedy parity on every fixture).
-- **Table-driven IQ quant MoE decode (LDS codebook amortization):** When per-row inner width is small (e.g. `L=768`, 3 super-blocks of `IQ3_S` = 330 B/row), reloading a 2 KB codebook into LDS + `__syncthreads()` per 8-row block rivals weight traffic. Processing 4 rows/wave (32 rows/block) cuts LDS table loads and barriers by 4× while reusing quantized activations in registers (bit-exact). Do **not** push to 8 rows/wave without checking CU occupancy — fewer blocks plus higher register pressure regressed single-token decode on both 84-CU discrete and 40-CU UMA RDNA 3/3.5.
-- **Fusing activation quantization into MoE-up epilogue:** When an `8 warps × 4 rows` block produces exactly 32 consecutive outputs (one `Q8_0` block), fuse the `absmax → int8` quantize directly into the epilogue using a 32-float `__shared__` array and write packed `xq`/`xd` into the existing FP32 intermediate buffer (4× smaller, zero alias with input `xq`/`xd`, zero extra VRAM, eliminates 1 kernel launch + FP32 write/read round-trip per MoE layer).
-- **Non-temporal load width rule (RDNA 3/3.5):** Non-temporal loads (`__builtin_nontemporal_load`) win on wide, aligned 128-bit (`uint4`) streaming reads, but **regress** on 1–2 byte quantized weight/index loads (broke coalescing / caching). Only apply NT hints to aligned vector loads.
+### Portable RDNA 3 `IQ1_S` MoE Kernel & CPU-Bound Amdahl Lesson
+- **Zero-LDS L1 codebook beats `8 KiB` LDS reloads on `IQ1_S`:** On RDNA 3 (`gfx1100`/`gfx1101`), skipping the `8 KiB` `iq1s_grid` LDS copy + `__syncthreads()` and reading the codebook through L1 with explicit `address_space(1)` non-flat loads, hoisted `4×RPT` lookups before the first `__builtin_amdgcn_sudot4(true, a, true, b, c, false)` (`v_dot4_i32_iu8`), `RPT=2` activation reuse, `UNR=2` dual sub-block flight, and `BT=128` delivered **`2.06×` GU / `+15.1%` DN** (`gfx1100`) and **`1.49×` GU / `+20.6%` DN** (`gfx1101`) on cold multi-expert (`G=6`, `382 MiB`) benchmarks with `diff=0.00e+00`.
+- **Amdahl reality check for 3-tier offloaded MoE:** When GPU resident experts take `~1.5 ms/tok` while the CPU+NVMe lane takes `45–60 ms/tok`, even a `2×` GPU expert kernel speedup moves end-to-end decode by `<1%`. Always prioritize RAM-store slot density, NVMe latency, and CPU SIMD kernels first.
+- **Persistent grids & exact rounding:** Always test persistent grids (`DS4_IQ_PERSIST=1`) explicitly on high-CU discrete GPUs (`sms > 60`), and preserve exact `fma_no_contract` accumulation + matching lane reduction order (`LPR`) before enabling custom kernels on lossy top-k paths.
+- **Check `Q5_K` dense sub-warp coverage too:** Engines that add `LPR=8`/`LPR=16` fast paths for `Q6_K` and `Q8_0` often miss `Q5_K`. Whenever `K / 32` is divisible by 8 and not 32 (e.g. `K=1280 → nsb=40`), switching `Q5_K` from `32` to `8` lanes/row (`4` rows/warp, zero LDS, `sudot4`/`dp4a`) eliminates the `37.5%` idle-lane tail (`+28%–45%` cold BW standalone). Do **not** switch large `K >= 4096` shapes (`wo_b`) to `LPR=8` — keep `LPR=32` there.
+- **Always validate `DS4_SPLIT` / layer balance alongside `reserve-mib`:** Asymmetric VRAM cards often auto-split layers by memory ratio rather than decode latency; profiling per-GPU stage times catches `2–3 ms` imbalances that a 1–2 layer shift closes cleanly.
+
+### Portable CPU AVX-512 VNNI Trellis MoE & Multi-GPU Build Lessons
+- **Zero-stack AVX-512 VNNI + `VPSHRDV` for CPU-tier trellis MoE (`FITQ 2.0`):** When routed MoE layers overflow VRAM onto DDR5 and a GPU `GTT` trellis kernel stalls on PCIe latency, execute `T <= 16` decode on physical CPU cores using `_mm512_permutex2var_epi32` + `_mm512_shrdv_epi32` (1-cycle funnel shift, zero stack spills) + `_mm512_mullo_epi32` + `_mm512_dpbusd_epi32` (64 `u8 × i8` MACs/cycle).
+- **Physical cores > SMT & unique-expert batching:** Always sweep `nt = physical_cores` vs `2 × physical_cores` (SMT) — bandwidth-bound AVX-512 VNNI MoE often gains **`+14%–17%`** on physical cores alone (less L1/L2/DDR5 contention). For speculative verify (`T >= 2`), deduplicate active experts across draft tokens so each unique matrix is read once from DDR5.
+- **Avoid `-march=znver5` on HIP host/device mixed entrypoints if Clang rejects `__builtin_cpu_init()`:** Compile the offending `main.cpp` translation unit without `-march=znver5` while enabling `-march=znver5` specifically on the CPU SIMD kernel `.hip`/`.cpp` objects (`model.hip`, `loader.hip`).
+- **Per-GPU VRAM reserve (`--reserve-gb A,B`):** Asymmetric dual-GPU layer-split engines may need extra scratch headroom on the *secondary* GPU (`B`) without shrinking the primary GPU's (`A`) resident expert pool; always expose per-device reserves.
+
+### 3-Tier Hybrid MoE, Full-Layer Overlap, Parallel FWHT & Long-Context Vision
+- **Overlap routed secondary-tier MoE with primary-GPU attention + shared MLP (`moe_shortcut_pos1`):** When an architecture computes its MoE shortcut/read norm *before* attention/SSM, launch the secondary-GPU and CPU-tier routed MoE work immediately on an auxiliary stream/thread pool, then run the primary GPU's attention/SSM + shared MLP in parallel before joining (`+22.8%` plain decode with 0 extra hardware).
+- **Use cached `hipHostMallocNonCoherent` for CPU-tier MoE weights:** On unified-cache or PCIe systems where `GTT` trellis reads stall, placing overflow MoE layers in cached non-coherent host memory lets AVX-512 VNNI + `VPSHRDV` read at full DDR5 bandwidth instead of PCIe/uncached rates. Keep CPU threads equal to physical cores (avoiding SMT thrash) and skip speculative `MTP` depths `k >= 2` when CPU-tier fanout exceeds verify savings.
+- **1-barrier Wave32-parallel `FWHT-128`:** Replace sequential per-lane `FWHT-128` loops inside quantized MoE mid-kernels with a 1-barrier Wave32-parallel butterfly (`+2%` decode, zero accuracy change).
+- **Wire native `WMMA` grouped MoE into `T >= 8` prefill:** Routing `T >= 8` prompt tokens through an architecture's `gfx11` `WMMA` grouped MoE kernel instead of scalar `GEMV` cuts real 4K prompt processing time by `~8×`.
+- **Zero-permanent-VRAM streamed vision tower for 500K-context coexistence:** When VRAM is packed tight for 500K+ KV caches, stream vision encoder layers one-by-one from `mmap` into a single reusable `~45 MiB` scratch arena during `encode_image()`, freeing it immediately so `0 MiB` of permanent VRAM is taken from LLM layers or KV.
