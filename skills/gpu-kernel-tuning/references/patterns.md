@@ -157,3 +157,31 @@ does not fit in VRAM. Tell the user before they expect a speed-up from a smaller
 
 The same patterns map as follows: WMMA intrinsics -> `nvcuda::wmma`; LDS -> shared memory; wave32 -> warp of 32; `sudot4` -> `__dp4a`. Measure launch cost
 and latency again: they decide which patterns pay.
+
+## Multi-arena Vulkan shader-path trap
+
+When a Vulkan engine maintains both single-arena (`build/*.spv`) and split weight/workspace (`build/workspace/*.spv`) pipelines, confirm at runtime which directory is loaded before running an A/B. Replacing `build/*.spv` while the engine loads `build/workspace/*.spv` silently benchmarks the unchanged shader and produces zero-delta noise. Always regenerate workspace-split SPIR-V binaries and validate them with `spirv-val` before benchmarking.
+
+## Coalescing redundant packed-quant loads in GLSL (`Q4_K`/`Q5_K`/`Q6_K`)
+
+Check inner quant loops for repeated reads of the same packed 32-bit word:
+- `Q4_K`: load each packed nibble word once and unpack both low and high nibbles (`8 -> 4` loads/block).
+- `Q5_K`: hoist the high-bit plane word once and reuse across all 8 groups (`16 -> 5` loads/block).
+- `Q6_K`: load `ql` and `qh` words once per pair and read the 2 signed 8-bit scales from one half-word (`16 -> 6` loads/block).
+Combined with LDS codebook broadcast (`shared uint lds_grid[...]`) for IQ3/IQ2 grid formats in `build/workspace/` verification shaders, this measurably cuts 8-row speculative verify latency on RDNA 3 (e.g., `verify_down` `-13.1%`, total `width 8` `-0.22 ms`).
+
+## Audit secondary-card architecture gates (`gfx1101` vs `gfx1100`)
+
+Multi-GPU engines often check only the flagship target string (e.g., `gfx1100`) or unified-memory part (`gfx1151`) when enabling Wave32 `WMMA`, `sudot4`, fused hyper-connection, and fast output-head kernels. Secondary cards of the exact same ISA (e.g., `gfx1101`) silently fall back to generic paths. Enabling `gfx1101` in those checks on a heterogeneous dual-GPU split (with exact token-parity verification) delivered `+23.7%` plain decode and `+43.9%–65.0%` `PP4K` prefill with zero kernel rewrites.
+
+## Fused 4-kernel MoE + multi-token exact-FP32 rotated dense linears
+
+For rotated-quant (`FWHT-128` + `FITQ 2.0`) MoE layers:
+1. Collapse intermediate BF16 round-trips into 4 kernels: `prep_fwht_q8`, fused `W1 + FWHT-128 + osigns + omask + clamped_relu2 + isigns + FWHT-128 + Q8` inside CTA LDS/regs, high-CTA `sudot4` `W2`, and `fwht_wsum_bf16`. This cut cold standalone `fq3` MoE time `2.90×` on `gfx1100` (`74.3%` peak on `W2`) and `1.34×` on `gfx1101` (`74.6%` peak on `W2`).
+2. For multi-token verify (`M=1..4`) on rotated dense linears (`fq6`), read each matrix once across all `M` tokens, keep exact FP32 `fmaf` accumulation (avoiding Q8 drift that drops speculative accept rate), use `16..32` rows/CTA on narrow `N=256..4096` matrices to saturate CUs, and fuse `FWHT-128 + sign_out` on wide `lm_head`. This beat single-token loops at every draft depth (`+6%` to `+20%` at `k=1..3`).
+
+## Graph-capture lessons on multi-GPU HIP
+
+- **Dynamic position pointers under `MTP_GRAPH`:** When unlocking CUDA-style MTP graph capture on HIP, also unlock every dynamic `mtp_pos_ptr` override — otherwise RoPE freezes at round 1 and speculative acceptance collapses even though kernels replay without errors.
+- **Avoid 40 tiny per-layer sub-graphs on dual-GPU overlapped pipelines:** Replacing a full-token graph (blocked by `hipStreamSynchronize` or peer events) with 40 separate per-layer `hipGraphLaunch` calls worked after adding 1-call warmup for lazy scratch allocations, but regressed end-to-end decode (`-3.5%` to `-6.7%`) and broke CPU/GPU overlap timing. Keep CPU/GPU handoffs outside a single large capture or leave the overlapped path ungraphed.
+- **Watch serial `O(N^2)` LDS dedup and VGPR spikes:** Deduplicating routed experts across verify rows on `thread==0` with `1/8` the workgroups and `float acc[8]` regressed `verify_down` from `1.49 ms` to `3.48 ms`; keep high workgroup counts and low live `QuantBlock` counts, or use a precomputed parallel plan mask.
