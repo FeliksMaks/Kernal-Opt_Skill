@@ -243,6 +243,9 @@ Give the local worker one concrete tuning hypothesis, a small output budget and 
 Use [Speculative decode and context gates](references/speculative-context-gates.md) to compare draft widths and context allocations. Separate actual input length from reserved context, and record prefix reuse and token parity.
 
 For multi-GPU inference, use [Cross-device GPU tuning gate](references/cross-device-gating.md) to review synchronization, worker placement, and Git promotion.
+
+For mixed-quant Vulkan projections or a HIP drafter on a second card, use [RDNA 3 speculative projection checks](references/rdna3-speculative-projections.md). Replay adaptive widths before attributing a speedup, keep snapshot boundaries fixed during parity checks and benchmark against the best existing speculative mode.
+
 See [Native cache, draft and NPU checks](references/native-cache-npu.md) for controlled prefix comparisons, HIP regression diagnosis and verified accelerator placement.
 
 ### Portable RDNA 3 `IQ1_S` MoE Kernel & CPU-Bound Amdahl Lesson

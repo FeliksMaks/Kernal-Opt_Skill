@@ -12,6 +12,8 @@ Since then it was applied to a second quant of the same model (ISTA-DASLab's GSQ
 
 ## Contents
 
+The [RDNA 3 speculative projection guide](skills/gpu-kernel-tuning/references/rdna3-speculative-projections.md) covers paired width replay, mixed-precision Vulkan projections and a dual-GPU HIP DFlash2 case study.
+
 ```
 skills/gpu-kernel-tuning/
   SKILL.md                       the procedure: steps, decisions, mistakes to avoid, checks before finishing
