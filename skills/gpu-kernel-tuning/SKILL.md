@@ -5,6 +5,8 @@ description: Speed up the GPU kernels of any local LLM engine that already works
 
 # Tuning the GPU kernels of a working LLM engine
 
+For split MoE inference and draft depth experiments, use [dual-GPU decode and verification](references/dual-moe-draft.md) and [the paired reply analyzer](scripts/paired_decode.py). Check per-model caps and actual device dispatch before interpreting speed changes.
+
 Taken from a port of an MoE model (Inkling-2-Mini, IQ4_XS GGUF) to an RX 7900 XT and a Radeon 8060S. Its numbers are in
 `references/case-study.md`. They show what kind of step pays, not what your model will get.
 For every other model, quant, GPU or engine start at `references/any-model.md`: a worksheet and tables of where to look first.

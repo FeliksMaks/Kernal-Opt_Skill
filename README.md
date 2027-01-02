@@ -1,5 +1,7 @@
 # gpu-kernel-tuning
 
+The [dual-GPU MoE guide](skills/gpu-kernel-tuning/references/dual-moe-draft.md) covers placement, transfer costs and draft-depth validation. The [paired replay tool](skills/gpu-kernel-tuning/scripts/paired_decode.py) reports speeds for all replies and the subset with matching outputs.
+
 An agent skill for making the GPU kernels of a working LLM inference engine faster without changing its output: decode
 speed, prompt (prefill) speed and first-prompt time. It covers how to find the kernels that limit speed, which changes paid
 and in what order, how to prove each step with alternating A/B runs and a token-level correctness check, and when to stop.
