@@ -35,3 +35,15 @@ Reducing the swap limit from 32 to 12 in a separate screen increased CPU expert 
 For a bounded warm-up, issue one scratch-only job on the secondary stream when a real pass is queued, before waiting for its routes. Skip the first pass. Require valid device inputs, dimensions and kind from the preceding dispatch. Keep every overwrite and consumer on that stream. Avoid a polling loop or persistent workload. Compare with the feature disabled in the same binary and with the deployed binary. A one-row launch gained 1.29% on 25 matching replies across three pairs here. A 32-row launch gave little more in one screen. Check power separately.
 
 If a SIMD reference test crashes, inspect the faulting instruction and address alignment. A synthetic byte vector may lack the 64-byte alignment of a real expert allocation. Reproduce the production alignment in the fixture, keep the allocation alive, and leave the numerical checks intact. For server tests, wait for a successful health response on the intended ports. Model metadata can be available while the weights are still loading.
+
+## Separate card count from speculation
+
+Compare the same binary, model, projector, prompt order and CPU affinity on both placements. Start a fresh process for each setting. Record readiness separately, wait for health, warm up, then time full requests. Include a short answer after a long prompt, ordinary generation, repetitive editing and a reasoning request. Keep the two warmups out of averages. For each request retain prompt and generated lengths, cache hits, prompt and decode milliseconds, elapsed time, proposed and accepted counts, and a private reply comparison.
+
+For this NemoChonk implementation, the useful controls are:
+
+* Keep the Q8 head loaded and use --guess 0 to disable both MTP and text lookup at constant model allocation. Verify zero proposals.
+* Use --draft off with positive --guess to leave text lookup available without the head. This also frees memory. Check measured expert slots before attributing the whole difference to algorithm choice.
+* Use the Q8 head with --guess 3 and --guess 5. Leave --copy 7 fixed. Repeat the preferred depth in reverse GPU order. Counters combine MTP and text lookup. A depth cap describes the head, not the number accepted per pass. The confidence filter can stop early, and the engine temporarily pauses costly drafting.
+
+Report both the arithmetic mean of per-request decode rates and the total wall time. Fast repeated text can dominate that mean. For an aggregate decode rate divide the sum of generated tokens after each first token by the sum of decode seconds. Check matching replies separately and distinguish thinking tokens from visible output. An apparent single-card lead can arise during loading or prefill even if the second GPU wins during generation.
