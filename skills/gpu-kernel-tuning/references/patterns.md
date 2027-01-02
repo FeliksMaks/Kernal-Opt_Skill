@@ -185,3 +185,19 @@ For rotated-quant (`FWHT-128` + `FITQ 2.0`) MoE layers:
 - **Dynamic position pointers under `MTP_GRAPH`:** When unlocking CUDA-style MTP graph capture on HIP, also unlock every dynamic `mtp_pos_ptr` override — otherwise RoPE freezes at round 1 and speculative acceptance collapses even though kernels replay without errors.
 - **Avoid 40 tiny per-layer sub-graphs on dual-GPU overlapped pipelines:** Replacing a full-token graph (blocked by `hipStreamSynchronize` or peer events) with 40 separate per-layer `hipGraphLaunch` calls worked after adding 1-call warmup for lazy scratch allocations, but regressed end-to-end decode (`-3.5%` to `-6.7%`) and broke CPU/GPU overlap timing. Keep CPU/GPU handoffs outside a single large capture or leave the overlapped path ungraphed.
 - **Watch serial `O(N^2)` LDS dedup and VGPR spikes:** Deduplicating routed experts across verify rows on `thread==0` with `1/8` the workgroups and `float acc[8]` regressed `verify_down` from `1.49 ms` to `3.48 ms`; keep high workgroup counts and low live `QuantBlock` counts, or use a precomputed parallel plan mask.
+
+## Stream IQ codebook chunks in `int32` and hoist scales to break VGPR walls
+
+Recognise: fused IQ-quant MoE kernels (`IQ1_S`, `IQ2_XXS`, `IQ1_M`, `IQ2_S`, `IQ2_XS`) that unpack full sub-blocks into live register arrays before accumulating hit `197–247 VGPRs` (`5–7 waves/SIMD` on RDNA 3). Refactoring to `STREAM_G` — keeping only `int32 isum[RPT][NE]` across the 4 codebook chunks and hoisting `bias` and `ds = h2f(d) * 0.125f * s` outside the `i=0..NE-1` expert loop — slashes register pressure to `146–152 VGPRs` (`9 waves/SIMD`), yielding `1.21×–1.63×` speedups across all 5 IQ formats on both `gfx1100` and `gfx1101` (`rel_l2 = 0..1.7e-7`).
+
+## Inline `IQ2_XXS` signs instead of large LUTs; use 2 KiB LDS only for uniform full groups
+
+Recognise: a `16.7 MB` `signed_grid` LUT for `IQ2_XXS` thrashes cache and runs `2×–3.4×` slower than inline branchless `sgn4` bit-ops on RDNA 3 (`LUT=false`). A `2 KiB` LDS `sgrid` table drops VGPRs (`170 → 115`) and wins uniform full verify groups (`e=6`, `1.34×–1.48×`), while zero-LDS wins mixed/partial expert groups (`e=0,1,3`).
+
+## Pass direct `__restrict__` pointers instead of large pass-by-value job structs (AMD Clang 24)
+
+Recognise: passing a large `struct Jobs { MvJob j[16]; }` (`~1.3 KB`) by value into a dense `Q5_K` GEMV kernel with `if (c < ncol)` destroys scalar/alias invariants in AMD Clang 24 and costs `+35%` to `+58%` latency. Switching to direct `__restrict__` pointer arguments with `uint4` loads (`mv_q5k_*_1j`) restores `SMEM`/vectorized loads and delivers `1.20×–1.49×` speedups (`rel_l2 = 0.00` at `c=6`).
+
+## Extend speculative drafter tails with a zero-DRAM BP-DAG branch predictor
+
+Recognise: when a neural drafter (e.g., DSpark) stops at position 5 on predictable code/types tokens while the target verify batch still has spare slots, appending high-confidence predictions from a tiny mmap'd token-primitive BP-DAG (`~12 MB` CPU-side, `0 MiB` VRAM) can extend verified chains through positions `6–8` (`75–100%` acceptance on positions 6–8 measured, lifting peak throughput `1.13×–1.31×` with identical greedy output hashes). Count accepted *extension* tokens separately from the base drafter's accepted tokens when reporting predictor hit rates.
